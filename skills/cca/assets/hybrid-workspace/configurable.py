@@ -3,11 +3,72 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
 PACKAGE = Path(__file__).resolve().parent
+CCA_SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+CCA_VERSION_CHECKS = ("off", "on", "strict")
+
+# v3/v4 output names are frozen contract labels; v5 output names are owner-defined
+# keys that must match the configurable key grammar. Labels that are not legal
+# keys are renamed on migration while their renderer keeps the frozen label.
+OUTPUT_KEY_ALIASES = {"host_index_adapter": "host.index.adapter"}
+
+AUDIT_LEVELS = ("enforce", "warn", "off")
+AUDIT_TOGGLEABLE_CHECKS = ("archive", "provenance", "reference")
+CONFIGURABLE_SINCE = (1, 6, 0)
+
+
+def normalize_audit_checks(block) -> dict[str, str]:
+    """Normalize owner audit switches; YAML 1.1 reads unquoted on/off as booleans."""
+    checks = block.get("checks") if isinstance(block, dict) else None
+    if not isinstance(checks, dict):
+        return {}
+    normalized: dict[str, str] = {}
+    for category, level in checks.items():
+        if level is True:
+            level = "enforce"
+        elif level is False:
+            level = "off"
+        normalized[category] = level
+    return normalized
+
+
+def normalize_cca_block(block) -> dict[str, str]:
+    """Normalize the optional `cca` block.
+
+    `specification` is descriptive metadata, not a pin: it records which contract
+    the owner wrote against. `version_check` decides what the tools require.
+    YAML 1.1 reads unquoted on/off as booleans, so both spellings are accepted.
+    """
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        raise ValueError("cca must be a mapping")
+    unknown = set(block) - {"specification", "version_check"}
+    if unknown:
+        raise ValueError(f"cca: unknown keys {sorted(unknown)}")
+    normalized = dict(block)
+    if "version_check" in normalized:
+        level = normalized["version_check"]
+        if level is True:
+            level = "on"
+        elif level is False:
+            level = "off"
+        if level not in CCA_VERSION_CHECKS:
+            raise ValueError(f"cca.version_check must be one of {list(CCA_VERSION_CHECKS)}")
+        normalized["version_check"] = level
+    effective = normalized.get("version_check", "on")
+    specification = normalized.get("specification")
+    if specification is not None:
+        if not isinstance(specification, str) or not CCA_SEMVER_RE.fullmatch(specification):
+            raise ValueError("cca.specification must be a stable SemVer string x.y.z")
+    elif effective == "strict":
+        raise ValueError("cca.version_check: strict requires cca.specification")
+    return normalized
 
 
 def compose(raw, root, manifest_name):
@@ -86,7 +147,10 @@ def compose(raw, root, manifest_name):
             a, b = Path(child["binding"].casefold()), Path(parent["binding"].casefold())
             if b in a.parents and (parent["arity"] == "file" or (parent["mutability"] in {"immutable", "append"} and child.get("role") not in {"reference.curated", "reference.collected"})):
                 raise ValueError(f"binding {child['key']} cannot nest beneath protected {parent['key']}")
-    data.update(schema_version=5, status="configurable", cca=raw["cca"], slots=slots)
+    cca = normalize_cca_block(raw.get("cca"))
+    data.update(schema_version=5, status="configurable", cca=cca, slots=slots)
+    if "audit" in raw:
+        data["audit"] = {"checks": normalize_audit_checks(raw["audit"])}
     if "identity" in raw:
         data["identity"] = raw["identity"]
     data["classification_roles"] = {s["key"]: base["classification_roles"].get(s.get("role"), s.get("role", s["key"])) for s in slots}
@@ -125,6 +189,21 @@ def compose(raw, root, manifest_name):
     return data
 
 
+def _installed_cca_block() -> dict[str, str]:
+    """Describe the contract this manifest was written against.
+
+    The version comes from the installed skill; it is not a hardcoded literal,
+    and readers compare it according to cca.version_check.
+    """
+    from schema import installed_cca_version
+
+    try:
+        version = installed_cca_version()
+    except (OSError, ValueError):
+        return {"version_check": "off"}
+    return {"specification": version, "version_check": "on"}
+
+
 def migrate(data):
     """Convert legacy effective data without moving any content."""
     bindings = {}
@@ -135,11 +214,155 @@ def migrate(data):
         bindings[key] = {"role": key, "path": slot["binding"], **{k: v for k,v in slot.items() if k not in {"id","key","binding"}}}
     outputs = {}
     for name, spec in data["generation_contract"]["outputs"].items():
-        outputs[name] = dict(spec, renderer="context" if name == "context.router" else name)
-    result = {"schema_version": 5, "cca": {"specification": "1.6.0"}, "bindings": bindings, "generation": {"outputs": outputs}}
+        key = OUTPUT_KEY_ALIASES.get(name, name)
+        if key in outputs:
+            raise ValueError(f"migrated output key {key!r} is declared twice")
+        outputs[key] = dict(spec, renderer="context" if name == "context.router" else name)
+    result = {"schema_version": 5, "cca": _installed_cca_block(), "bindings": bindings, "generation": {"outputs": outputs}}
     if "identity" in data:
         result["identity"] = data["identity"]
     aliases = data["reference_contract"]["provenance"]["representations"]["markdown_frontmatter"].get("field_aliases")
     if aliases:
         result["provenance_aliases"] = aliases
     return result
+
+
+FULL_V5_REQUIRED = (
+    "schema_version", "status", "cca", "slots", "policy_definitions", "invariants",
+    "reference_contract", "generation_contract", "classification_roles",
+    "boundary_trust", "evolution_contract", "privileged_operations",
+)
+SLOT_POLICY_FIELDS = (
+    "category", "arity", "mutability", "indexed", "authority",
+    "agent_access", "link_target", "requirement", "description",
+)
+GENERATION_RENDERERS = {"paths", "mkdirs", "context", "spec", "host_index_adapter"}
+
+
+def validate_full(doc, root, manifest_name):
+    """Validate a self-contained v5 manifest without consulting the bundled contract.
+
+    The owner's manifest is the authority for its own rules; this checks internal
+    consistency only, so the repository keeps meaning if the skill is absent.
+    """
+    from schema import resolves_within, validate_binding_text
+
+    if doc.get("schema_version") != 5 or isinstance(doc.get("schema_version"), bool):
+        raise ValueError("a self-contained manifest must declare schema_version 5")
+    if doc.get("status") != "configurable":
+        raise ValueError("a self-contained v5 manifest must declare status: configurable")
+    missing = [key for key in FULL_V5_REQUIRED if key not in doc]
+    if missing:
+        raise ValueError(
+            f"self-contained v5 manifest is missing {missing}; "
+            "run resolve.py --migrate-v5 to emit the complete manifest"
+        )
+
+    slots = doc["slots"]
+    if not isinstance(slots, list) or not slots:
+        raise ValueError("slots must be a non-empty list")
+    keys: set[str] = set()
+    destinations: set[str] = set()
+    entries: list[tuple[str, str, dict]] = []
+    for slot in slots:
+        if not isinstance(slot, dict):
+            raise ValueError("every slot must be a mapping")
+        key = slot.get("key")
+        if not isinstance(key, str) or not key:
+            raise ValueError("every slot must declare a string key")
+        if key in keys:
+            raise ValueError(f"duplicate slot key {key}")
+        keys.add(key)
+        absent = [field for field in SLOT_POLICY_FIELDS if field not in slot]
+        if absent:
+            raise ValueError(f"slot {key}: missing policy fields {absent}")
+        binding = slot.get("binding")
+        error = validate_binding_text(binding)
+        if error or not resolves_within(root, binding):
+            raise ValueError(f"slot {key}: invalid or escaping binding: {error or binding!r}")
+        if (slot["arity"] == "dir") != binding.endswith("/"):
+            raise ValueError(f"slot {key}: arity does not match trailing slash")
+        folded = binding.rstrip("/").casefold()
+        if folded in destinations:
+            raise ValueError(f"slot {key}: duplicate destination {binding}")
+        destinations.add(folded)
+        if key == "workspace.schema" and binding != manifest_name:
+            raise ValueError(f"slot workspace.schema must bind {manifest_name}")
+        if slot["authority"] == "human" and slot["agent_access"] == "write" or slot["mutability"] == "immutable" and slot["agent_access"] == "write":
+            raise ValueError(f"slot {key}: prohibited write policy")
+        if slot["authority"] == "derived" and slot["mutability"] != "regenerate":
+            raise ValueError(f"slot {key}: derived authority requires regenerate")
+        if slot["link_target"] == "referenceable" and slot["mutability"] not in {"immutable", "append"}:
+            raise ValueError(f"slot {key}: referenceable content must be preserved")
+        if slot["category"] in {"state", "system", "asset"} and slot["link_target"] in {"graph", "referenceable"}:
+            raise ValueError(f"slot {key}: operational content cannot enter durable graph")
+        entries.append((key, slot.get("role", key), slot))
+
+    by_role = {role: slot for _, role, slot in entries}
+    references = {"knowledge.reference", "reference.curated", "reference.collected"}
+    if references & by_role.keys() and not references <= by_role.keys():
+        raise ValueError("reference capability requires knowledge.reference, reference.curated and reference.collected together")
+    for role in ("reference.curated", "reference.collected"):
+        if role in by_role:
+            parent = Path(by_role["knowledge.reference"]["binding"])
+            if Path(by_role[role]["binding"]).parent != parent:
+                raise ValueError(f"{role} must be a direct child of knowledge.reference")
+    for _, _, child in entries:
+        for _, _, parent in entries:
+            if child is parent:
+                continue
+            child_path, parent_path = Path(child["binding"].casefold()), Path(parent["binding"].casefold())
+            protected = parent["arity"] == "file" or (
+                parent["mutability"] in {"immutable", "append"}
+                and child.get("role") not in {"reference.curated", "reference.collected"}
+            )
+            if parent_path in child_path.parents and protected:
+                raise ValueError(f"binding {child['key']} cannot nest beneath protected {parent['key']}")
+
+    contract = doc["generation_contract"]
+    outputs = contract.get("outputs") if isinstance(contract, dict) else None
+    if not isinstance(outputs, dict):
+        raise ValueError("generation_contract.outputs must be a mapping")
+    by_key = {key: slot for key, _, slot in entries}
+    generated: set[str] = set()
+    for name, spec in outputs.items():
+        if not isinstance(spec, dict):
+            raise ValueError(f"generation.outputs.{name} must be a mapping")
+        if spec.get("renderer") not in GENERATION_RENDERERS:
+            raise ValueError(f"generation.outputs.{name}: unknown renderer {spec.get('renderer')!r}")
+        owner = by_key.get(spec.get("slot"))
+        if not owner or owner["category"] not in {"system", "control"} or owner["authority"] not in {"derived", "shared"} or owner["agent_access"] != "write":
+            raise ValueError(f"generation.outputs.{name}: requires writable derived/shared tooling binding")
+        file = spec.get("file")
+        if owner["arity"] == "dir":
+            if not file or validate_binding_text(file) or "/" in file:
+                raise ValueError(f"generation.outputs.{name}: requires a safe filename")
+            destination = owner["binding"] + file
+        else:
+            if file is not None or owner["mutability"] != "regenerate":
+                raise ValueError(f"generation.outputs.{name}: requires generated file binding")
+            destination = owner["binding"]
+        if not resolves_within(root, destination) or (root / destination).is_symlink():
+            raise ValueError(f"generation.outputs.{name}: unsafe destination")
+        own_binding = owner["binding"].rstrip("/").casefold()
+        if destination.casefold() in generated or (
+            destination.rstrip("/").casefold() in destinations and destination.rstrip("/").casefold() != own_binding
+        ):
+            raise ValueError(f"generation.outputs.{name}: destination collision")
+        generated.add(destination.casefold())
+        if spec["renderer"] in {"paths", "mkdirs"} and Path(destination).suffix.lower() not in {".py", ".sh"}:
+            raise ValueError(f"generation.outputs.{name}: helper must end in .py or .sh")
+
+    doc["cca"] = normalize_cca_block(doc.get("cca"))
+
+    if "audit" in doc:
+        block = doc["audit"]
+        checks = normalize_audit_checks(block)
+        if not isinstance(block, dict) or not isinstance(block.get("checks"), dict):
+            raise ValueError("audit must declare a checks mapping")
+        if set(checks) - set(AUDIT_TOGGLEABLE_CHECKS):
+            raise ValueError(f"audit.checks may only toggle {sorted(AUDIT_TOGGLEABLE_CHECKS)}")
+        if set(checks.values()) - set(AUDIT_LEVELS):
+            raise ValueError(f"audit.checks levels must be {list(AUDIT_LEVELS)}")
+        doc["audit"] = {"checks": checks}
+    return doc

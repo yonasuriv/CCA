@@ -18,6 +18,27 @@ KEY_RE = re.compile(r"^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$")
 BINDING_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
 PACKAGE_ROOT = Path(__file__).resolve().parent
+SKILL_MD = PACKAGE_ROOT.parent.parent / "SKILL.md"
+CCA_SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+SKILL_VERSION_RE = re.compile(r'(?ms)^metadata:\s*$.*?^\s+version:\s*["\']([^"\']+)["\']\s*$')
+
+
+def installed_cca_version() -> str:
+    """Read the installed CCA contract version from the sibling skill's SKILL.md.
+
+    Contract identity is the SemVer version, never a source revision. Assets are
+    always bundled inside the skill, so this is available wherever the tools run.
+    """
+    text = SKILL_MD.read_text(encoding="utf-8")
+    if not text.startswith("---\n"):
+        raise ValueError(f"{SKILL_MD}: SKILL.md is missing YAML frontmatter")
+    match = SKILL_VERSION_RE.search(text.split("---", 2)[1])
+    if not match:
+        raise ValueError(f"{SKILL_MD}: metadata.version is required")
+    version = match.group(1)
+    if not CCA_SEMVER_RE.fullmatch(version):
+        raise ValueError(f"{SKILL_MD}: metadata.version must be stable SemVer x.y.z, got {version!r}")
+    return version
 
 # One canonical form of a parsed manifest, shared by the generator, generated
 # helpers, and contract pinning: deterministic for sets and mixed-type keys,
@@ -237,8 +258,11 @@ def load_schema(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     data = load_manifest(p)
     if data.get("schema_version") == 5:
-        from configurable import compose
-        data = compose(data, p.parent.resolve(), p.name)
+        from configurable import compose, validate_full
+        if "slots" in data:
+            data = validate_full(data, p.parent.resolve(), p.name)
+        else:
+            data = compose(data, p.parent.resolve(), p.name)
     elif "extends" in data:
         data = compose_manifest(data, p.name)
     _validate_generated_destinations(data, p.parent.resolve())

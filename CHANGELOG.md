@@ -4,6 +4,23 @@ This changelog records released CCA milestones and pending user-visible changes.
 
 ## Unreleased
 
+Patch: repairs the v3/v4 -> v5 migration candidate, adds owner-declared audit policy, and replaces the v5 contract-version pin with an `off`/`on`/`strict` policy.
+
+### Added
+
+- `assets/hybrid-workspace/configurable.py`, `schema.py`: a v5 manifest that declares `slots` is now self-contained and authoritative. `load_schema()` validates it for internal consistency without consulting the bundled contract, so the repository keeps its own rules when the skill is not installed. Minimal `bindings` manifests remain supported as an authoring convenience, and `--migrate-v5` now prints the complete composed manifest instead of a bindings-only candidate.
+- `assets/hybrid-workspace/workspace.schema.json`, `configurable.py`, `audit.py`: `cca.specification` is now optional descriptive metadata instead of an exact `1.6.0` pin, and `cca.version_check` selects `off` (no declared comparison), `on` (default: installed CCA must be at least the declared version), or `strict` (installed must match exactly; requires `specification`). Unquoted `on`/`off` are accepted. `--migrate-v5` records the installed skill version and defaults to `on`.
+- `assets/hybrid-workspace/workspace.schema.json`, `configurable.py`, `audit.py`: a v5 manifest may declare `audit.checks` with `provenance`, `reference`, or `archive` set to `enforce` (default), `warn`, or `off` (unquoted `on`/`off` are accepted). `warn` reports without failing; `off` removes the failure and prints one `[policy]` warning per relaxed category. Manifest integrity checks (schema, keys, policy, bindings, generation) remain mandatory and cannot be disabled. Frozen v2-v4 profiles ignore the block.
+- `assets/hybrid-workspace/tests/test_audit_policy.py`, `tests/test_version_policy.py`: coverage for default enforcement, warn, off, independent category switches, rejected non-toggleable categories, YAML `on`/`off`, frozen-profile immunity, and the `off`/`on`/`strict` version policies including migration output.
+
+### Fixed
+
+- `assets/hybrid-workspace/configurable.py`: `migrate()` copied the frozen v3/v4 output label `host_index_adapter` into a v5 output key, which the configurable key grammar rejects, so `resolve.py --migrate-v5` failed for every v3/v4 workspace instead of printing a candidate. The migrated key is now `host.index.adapter`; the `host_index_adapter` renderer and its generated destination are unchanged. Any other illegal label fails closed instead of producing an invalid candidate.
+- `assets/hybrid-workspace/generate.py`: after a v3/v4 -> v5 migration, the generator refused to replace its own `CONTEXT.md` and `SPEC.md` because their titles and headers change between profiles. Artifacts written by an older released generator revision are now recognized and rewritten; a hand-authored file without the generator markers is still refused.
+- `assets/hybrid-workspace/generate.py`: the generated router and specification restore the human-readable `What` column, rendered verbatim from each slot's `description` (whitespace collapsed, pipes escaped) so the generated document never disagrees with the manifest.
+- `assets/hybrid-workspace/tests/test_migration.py`: regression coverage for v3 and v4 candidates (composes, preserves every binding and generated destination, legal output keys, preserved renderers, the full CLI migrate -> generate -> audit path, and hand-authored-file protection).
+- CCA version `1.6.1`.
+
 ## 1.5.0 - 2026-11-06
 
 Minor: adds opt-in Hybrid Workspace Profile **schema v4** through minimal manifests. Schema v2 and v3 targets validate and generate unchanged.

@@ -21,14 +21,13 @@ from typing import Any
 
 import yaml
 
-from schema import boundary_context_names, load_schema, resolve_slot_for_path, resolves_within, validate_binding_text, validate_key, workspace_schema_path
+from schema import boundary_context_names, installed_cca_version, load_schema, resolve_slot_for_path, resolves_within, validate_binding_text, validate_key, workspace_schema_path
+from configurable import AUDIT_LEVELS, AUDIT_TOGGLEABLE_CHECKS, CONFIGURABLE_SINCE, normalize_audit_checks
 import provenance as provenance_lib
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
-INSTALLED_SKILL_MD = PACKAGE_ROOT.parent.parent / "SKILL.md"
 
 CCA_SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-CCA_SKILL_VERSION_RE = re.compile(r'(?ms)^metadata:\s*$.*?^\s+version:\s*["\']([^"\']+)["\']\s*$')
 
 
 def cca_semver_tuple(version: str) -> tuple[int, int, int]:
@@ -36,23 +35,8 @@ def cca_semver_tuple(version: str) -> tuple[int, int, int]:
 
 
 def resolve_installed_cca_version() -> str:
-    """Read the installed CCA contract version from the sibling skill's SKILL.md.
-
-    This never reads a repository commit/tree/blob identity: per
-    references/core/versioning.md, CCA conformance identity is the SemVer
-    contract version, not a source-control revision.
-    """
-    text = INSTALLED_SKILL_MD.read_text(encoding="utf-8")
-    if not text.startswith("---\n"):
-        raise ValueError(f"{INSTALLED_SKILL_MD}: SKILL.md is missing YAML frontmatter")
-    frontmatter = text.split("---", 2)[1]
-    match = CCA_SKILL_VERSION_RE.search(frontmatter)
-    if not match:
-        raise ValueError(f"{INSTALLED_SKILL_MD}: metadata.version is required")
-    version = match.group(1)
-    if not CCA_SEMVER_RE.fullmatch(version):
-        raise ValueError(f"{INSTALLED_SKILL_MD}: metadata.version must be stable SemVer x.y.z, got {version!r}")
-    return version
+    """Read the installed CCA contract version from the sibling skill's SKILL.md."""
+    return installed_cca_version()
 
 SLOT_FIELDS = (
     "id", "category", "key", "binding", "arity", "mutability", "indexed",
@@ -654,7 +638,7 @@ def _validate_reference_filesystem_v3(data: dict[str, Any], by_key: dict[str, di
                 fail("provenance", f"{obj.path.relative_to(root)}: {problem}")
 
 
-def validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_filesystem: bool = True) -> tuple[list[str], list[str]]:
+def _validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_filesystem: bool = True) -> tuple[list[str], list[str]]:
     fails: list[str] = []
     warns: list[str] = []
 
@@ -666,8 +650,24 @@ def validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_fi
 
     version = data.get("schema_version")
     if version == 5:
-        if cca_semver_tuple(resolve_installed_cca_version()) < (1, 6, 0):
-            fail("cca-version", "configurable profile requires CCA 1.6.0")
+        block = data.get("cca") if isinstance(data.get("cca"), dict) else {}
+        policy = block.get("version_check", "on")
+        policy = "on" if policy is True else "off" if policy is False else policy
+        declared = block.get("specification")
+        try:
+            installed = resolve_installed_cca_version()
+        except (OSError, ValueError) as exc:
+            fail("cca-version", f"cannot read the installed CCA contract version: {exc}")
+        else:
+            if cca_semver_tuple(installed) < CONFIGURABLE_SINCE:
+                fail("cca-version", "configurable profile requires CCA 1.6.0 or newer")
+            elif policy != "off" and declared:
+                if not CCA_SEMVER_RE.fullmatch(str(declared)):
+                    fail("cca-version", f"cca.specification must be a stable SemVer string, got {declared!r}")
+                elif policy == "strict" and installed != declared:
+                    fail("cca-version", f"cca.version_check=strict requires CCA {declared}; installed is {installed}")
+                elif policy == "on" and cca_semver_tuple(installed) < cca_semver_tuple(declared):
+                    fail("cca-version", f"workspace targets CCA {declared} but the installed CCA is older ({installed}); upgrade the skill or set cca.version_check")
         if check_filesystem:
             by_role = {s.get("role", s["key"]): s for s in data["slots"]}
             _validate_reference_filesystem_v3(data, by_role, root, fail)
@@ -675,7 +675,7 @@ def validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_fi
             _validate_archive_filesystem_v3(data, {**by_role, **{s["key"]: s for s in data["slots"]}}, root, fail)
         return fails, warns
     if version not in SUPPORTED_SCHEMA_VERSIONS or isinstance(version, bool):
-        fail("version", f"schema_version must be 2, 3 or 4 for current profile audit, got {data.get('schema_version')!r}")
+        fail("version", f"schema_version must be 2, 3, 4, or 5 for current profile audit, got {data.get('schema_version')!r}")
     v3 = version in (3, 4)  # v4 applies every v3 rule plus its own extension
     v4 = version == 4
     expected_current = EXPECTED_V4 if v4 else EXPECTED_V3 if v3 else EXPECTED_CURRENT
@@ -904,6 +904,54 @@ def validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_fi
     return fails, warns
 
 
+def audit_policy(data: dict[str, Any]) -> dict[str, str]:
+    """Return the owner-declared severity per toggleable finding category.
+
+    Frozen profiles cannot relax their contract; only schema v5 declares policy.
+    """
+    if data.get("schema_version") != 5:
+        return {}
+    block = data.get("audit")
+    checks = normalize_audit_checks(block) if isinstance(block, dict) else {}
+    return {
+        category: level
+        for category, level in checks.items()
+        if category in AUDIT_TOGGLEABLE_CHECKS and level in AUDIT_LEVELS
+    }
+
+
+def _finding_category(message: str) -> str:
+    if message.startswith("[") and "]" in message:
+        return message[1:message.index("]")]
+    return ""
+
+
+def apply_audit_policy(data: dict[str, Any], fails: list[str], warns: list[str]) -> tuple[list[str], list[str]]:
+    """Apply declared severity; never silence a finding without recording it."""
+    policy = audit_policy(data)
+    if not policy:
+        return fails, warns
+    kept: list[str] = []
+    suppressed: dict[str, int] = {}
+    for message in fails:
+        category = _finding_category(message)
+        level = policy.get(category, "enforce")
+        if level == "enforce":
+            kept.append(message)
+        elif level == "warn":
+            warns.append(f"{message} (policy: warn)")
+        else:
+            suppressed[category] = suppressed.get(category, 0) + 1
+    for category, count in sorted(suppressed.items()):
+        warns.append(f"[policy] {count} {category} finding(s) not enforced by audit.checks.{category}=off")
+    return kept, warns
+
+
+def validate_schema(data: dict[str, Any], root: Path = PACKAGE_ROOT, *, check_filesystem: bool = True) -> tuple[list[str], list[str]]:
+    fails, warns = _validate_schema(data, root, check_filesystem=check_filesystem)
+    return apply_audit_policy(data, fails, warns)
+
+
 def run_self_test(good: dict[str, Any], root: Path) -> tuple[list[str], int]:
     """Mutation-test the frozen baseline for the target's schema version."""
     failures: list[str] = []
@@ -1075,6 +1123,16 @@ def main(argv: list[str] | None = None) -> int:
     mode = "PROFILE STRUCTURE CHECK" if args.structure_only else "PROFILE AUDIT"
     print(f"{mode} — {len(data.get('slots', []))} slots — schema v{data.get('schema_version', '?')}")
     print("=" * 72)
+    policy = audit_policy(data)
+    if policy:
+        print("Audit policy (workspace.yaml audit.checks): " + ", ".join(f"{name}={level}" for name, level in sorted(policy.items())))
+    if data.get("schema_version") == 5:
+        block = data.get("cca") if isinstance(data.get("cca"), dict) else {}
+        check = block.get("version_check", "on")
+        check = "on" if check is True else "off" if check is False else check
+        declared = block.get("specification")
+        detail = f", specification={declared}" if declared else ""
+        print(f"Version policy (workspace.yaml cca): version_check={check}{detail}")
     if fails:
         print(f"\nFAIL ({len(fails)}):")
         for item in fails:

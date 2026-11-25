@@ -714,12 +714,31 @@ def render_helper(kind: str, data: dict[str, Any], destination: str) -> str:
     raise ValueError(f"generated {kind} helper {destination!r} must end in .py or .sh")
 
 
+def _slot_description(text: str) -> str:
+    """The slot description verbatim as one table cell: whitespace collapsed, pipes escaped.
+
+    The generated document must say exactly what workspace.yaml says, so the cell is
+    never shortened. Markdown wraps long cells at render time.
+    """
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
 def gen_configurable_doc(data, kind):
     title = "Context router" if kind == "context" else "Workspace specification"
-    lines = [f"# {title}", "", f"> GENERATED from {manifest_name(data)}. Do not edit.", "", "| Binding | Role | Path | Agent operations |", "|---|---|---|---|"]
+    lines = [
+        f"# {title}",
+        "",
+        f"> GENERATED from {manifest_name(data)}. Do not edit.",
+        "",
+        "| Binding | Role | Path | What | Agent operations |",
+        "|---|---|---|---|---|",
+    ]
     for slot in data["slots"]:
-        lines.append(f"| {slot['key']} | {semantic_role_for_slot(slot, data)} | {slot['binding']} | {compact_ops(effective_agent_operations(slot, data))} |")
-    lines += ["", "## Invariants", ""]
+        description = _slot_description(slot["description"])
+        role = semantic_role_for_slot(slot, data)
+        ops = compact_ops(effective_agent_operations(slot, data))
+        lines.append(f"| {slot['key']} | {role} | {slot['binding']} | {description} | {ops} |")
+    lines += ["", *_identity_lines(data)[:-1], "", "## Invariants", ""]
     lines += [f"- {key}: {value}" for key, value in data["invariants"].items()]
     return "\n".join(lines) + "\n"
 
@@ -834,11 +853,34 @@ def _header(text: str, lines: int = 3) -> str:
     return "".join(text.splitlines(keepends=True)[:lines])
 
 
+LEGACY_ARTIFACT_TITLES = {
+    "# Context router",
+    "# Context Router",
+    "# Workspace Schema — Specification",
+    "# Workspace specification",
+}
+
+
+def _looks_generated(text: str) -> bool:
+    """True for a document a released generator revision wrote.
+
+    Migration changes an artifact's title and header wording, so comparing only
+    the current header would refuse to replace the generator's own older output.
+    Ownership is recognized by title plus the GENERATED/Do-not-edit markers.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() not in LEGACY_ARTIFACT_TITLES:
+        return False
+    head = "\n".join(lines[:4]).lower()
+    return "generated from" in head and "do not" in head
+
+
 def foreign_destinations(rendered: dict[str, str], target: Path) -> list[str]:
     """Existing destinations that are not this generator's artifact.
 
     An existing file may be replaced only when it already starts with the exact
-    header this generator writes for that artifact (its first three lines).
+    header this generator writes for that artifact, or with the header an older
+    released revision wrote for the same artifact.
     """
     foreign: list[str] = []
     for name, expected in rendered.items():
@@ -847,7 +889,7 @@ def foreign_destinations(rendered: dict[str, str], target: Path) -> list[str]:
             foreign.append(name)
         elif path.is_file():
             current = path.read_text(encoding="utf-8", errors="replace")
-            if current != expected and _header(current) != _header(expected):
+            if current != expected and _header(current) != _header(expected) and not _looks_generated(current):
                 foreign.append(name)
     return foreign
 

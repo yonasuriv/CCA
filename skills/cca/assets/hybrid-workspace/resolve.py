@@ -96,8 +96,8 @@ def main(argv: list[str] | None = None) -> int:
             if data["schema_version"] not in (3, 4):
                 raise ValueError("migration supports v3/v4 manifests")
             candidate = migrate(data)
-            compose(candidate, manifest.parent, "workspace.yaml")
-            print(yaml.safe_dump(candidate, sort_keys=False, allow_unicode=True), end="")
+            composed = compose(candidate, manifest.parent, "workspace.yaml")
+            print(yaml.safe_dump(composed, sort_keys=False, allow_unicode=True), end="")
         except (OSError, ValueError, KeyError) as exc:
             print(f"migration failed: {exc}", file=sys.stderr)
             return 1

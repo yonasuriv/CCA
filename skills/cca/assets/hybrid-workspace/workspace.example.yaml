@@ -1,6 +1,7 @@
 schema_version: 5
 cca:
-  specification: "1.6.0"
+  specification: "1.6.1"   # informational: the contract this file was written against
+  version_check: on        # off | on (default) | strict
 bindings:
   wiki:
     role: knowledge.durable

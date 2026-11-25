@@ -15,12 +15,19 @@
     "cca": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "specification"
-      ],
       "properties": {
         "specification": {
-          "const": "1.6.0"
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+        },
+        "version_check": {
+          "enum": [
+            "off",
+            "on",
+            "strict",
+            true,
+            false
+          ]
         }
       }
     },
@@ -150,8 +157,7 @@
           "type": "object",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$"
-          },
-          "additionalProperties": {
+          },          "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -190,6 +196,45 @@
       "additionalProperties": {
         "type": "string",
         "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "archive": {
+              "enum": [
+                "enforce",
+                "warn",
+                "off",
+                true,
+                false
+              ]
+            },
+            "provenance": {
+              "enum": [
+                "enforce",
+                "warn",
+                "off",
+                true,
+                false
+              ]
+            },
+            "reference": {
+              "enum": [
+                "enforce",
+                "warn",
+                "off",
+                true,
+                false
+              ]
+            }
+          }
+        }
       }
     }
   }

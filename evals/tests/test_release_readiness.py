@@ -18,11 +18,11 @@ class ReleaseReadinessTests(unittest.TestCase):
         self.assertRegex(spec, r"\bStatus:\s*Stable\b")
         self.assertNotIn("Status: Draft", spec)
 
-    def test_installed_skill_exposes_1_5_0_contract_version(self) -> None:
+    def test_installed_skill_exposes_current_contract_version(self) -> None:
         skill = self.read("skills/cca/SKILL.md")
         frontmatter = skill.split("---", 2)[1]
         self.assertRegex(frontmatter, r"(?m)^metadata:\s*$")
-        self.assertRegex(frontmatter, r'(?m)^\s+version:\s*["\']1\.5\.0["\']\s*$')
+        self.assertRegex(frontmatter, r'(?m)^\s+version:\s*["\']1\.6\.1["\']\s*$')
 
     def test_public_readme_has_no_release_placeholder(self) -> None:
         readme = self.read("README.md")
