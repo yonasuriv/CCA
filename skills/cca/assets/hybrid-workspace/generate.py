@@ -939,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, text in rendered.items():
         path = target / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         helpers = {p for k, p in generated_outputs(data).items() if data["generation_contract"]["outputs"][k].get("renderer", k) in {"paths", "mkdirs"}} if is_v3(data) else set()
         if name.endswith(".sh") or name in helpers:
             path.chmod(0o755)
