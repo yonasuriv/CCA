@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from schema import V3_FAMILY, CANONICAL_SOURCE, compact_ops, effective_agent_operations, ensure_utf8_console, generated_outputs, load_manifest, load_schema, resolves_within, semantic_fingerprint, semantic_role_for_slot, validate_binding_text, workspace_schema_path
+from schema import V3_FAMILY, CANONICAL_SOURCE, SPLIT_SOURCE, expand_local_manifest, compact_ops, effective_agent_operations, ensure_utf8_console, generated_outputs, load_manifest, load_schema, resolves_within, semantic_fingerprint, semantic_role_for_slot, validate_binding_text, workspace_schema_path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 TEMPLATE_SCHEMA = PACKAGE_ROOT / "WORKSPACE.yaml"
@@ -37,7 +37,11 @@ def schema(target: Path) -> dict[str, Any]:
         # Hash parsed semantics of the manifest as written, not raw YAML bytes or
         # comments. Generated helpers re-read the same file at runtime; for a
         # minimal manifest its pinned contract fingerprint covers the contract.
-        data["_semantic_fingerprint"] = semantic_fingerprint(load_manifest(manifest))
+        raw = load_manifest(manifest)
+        data["_local_split"] = isinstance(raw.get("extends"), str)
+        if data["_local_split"]:
+            data["_local_config"] = raw["extends"]
+        data["_semantic_fingerprint"] = semantic_fingerprint(expand_local_manifest(manifest, raw, load_manifest))
     data["_schema_name"] = manifest.name
     return data
 
@@ -136,7 +140,7 @@ def _root_hops(destination: str) -> str:
     return "/".join([".."] * depth)
 
 
-def _root_resolution(helper: str, destination: str, self_var: str, root_var: str, *, sourced: bool, schema_name: str, fingerprint: str) -> list[str]:
+def _root_resolution(helper: str, destination: str, self_var: str, root_var: str, *, sourced: bool, schema_name: str, fingerprint: str, local_split: bool = False) -> list[str]:
     """Check the helper destination and parsed workspace semantics, not YAML bytes.
 
     Comments and YAML formatting cannot invalidate the generated helper.
@@ -150,8 +154,10 @@ def _root_resolution(helper: str, destination: str, self_var: str, root_var: str
         "import hashlib,json,sys\n"
         "try:\n import yaml\nexcept ImportError:\n sys.exit(3)\n"
         + CANONICAL_SOURCE
-        + "try:\n d=yaml.safe_load(open(sys.argv[1],encoding='utf-8'))\nexcept Exception:\n sys.exit(4)\n"
-        "print(fingerprint(d))\n"
+        + ("from pathlib import Path\n" + SPLIT_SOURCE if local_split else "")
+        + ("try:\n d=expand_local_manifest(Path(sys.argv[1]),read_split_yaml(Path(sys.argv[1])))\nexcept Exception:\n sys.exit(4)\n"
+           if local_split else "try:\n d=yaml.safe_load(open(sys.argv[1],encoding='utf-8'))\nexcept Exception:\n sys.exit(4)\n")
+        + "print(fingerprint(d))\n"
     )
     return [
         f"# Workspace root = generated helper location, {destination}",
@@ -200,7 +206,7 @@ def gen_paths(data: dict[str, Any], destination: str | None = None) -> str:
     if destination is None:
         lines.append('WS_ROOT="$(cd -- "$(dirname -- "$_ws_self")" && pwd)"')
     else:
-        lines.extend(_root_resolution("paths.sh", destination, "$_ws_self", "WS_ROOT", sourced=True, schema_name=data["_schema_name"], fingerprint=data["_semantic_fingerprint"]))
+        lines.extend(_root_resolution("paths.sh", destination, "$_ws_self", "WS_ROOT", sourced=True, schema_name=data["_schema_name"], fingerprint=data["_semantic_fingerprint"], local_split=data.get("_local_split", False)))
     lines.extend([
         "unset _ws_self",
         "declare -Ar WS_BINDING=(",
@@ -241,7 +247,7 @@ def gen_mkdirs(data: dict[str, Any], destination: str | None = None) -> str:
         "# Default: minimum viable required directories. Use --all to materialize optional/conditional slots.",
         "set -euo pipefail",
         *(['ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"'] if destination is None
-          else _root_resolution("mkdirs.sh", destination, "${BASH_SOURCE[0]}", "ROOT", sourced=False, schema_name=data["_schema_name"], fingerprint=data["_semantic_fingerprint"])),
+          else _root_resolution("mkdirs.sh", destination, "${BASH_SOURCE[0]}", "ROOT", sourced=False, schema_name=data["_schema_name"], fingerprint=data["_semantic_fingerprint"], local_split=data.get("_local_split", False))),
         'case "${1:-}" in',
         '  ""|--required) MODE=required ;;',
         '  --all) MODE=all ;;',
@@ -324,9 +330,10 @@ def _reference_curation_lines_v3(data: dict[str, Any]) -> list[str]:
 
 def _identity_lines(data: dict[str, Any]) -> list[str]:
     identity = data.get("identity")
+    source = data.get("_local_config", manifest_name(data))
     if not isinstance(identity, dict):
-        return ["## Workspace identity", "", f"No external identity is declared (`identity` is absent from `{manifest_name(data)}`).", ""]
-    lines = ["## Workspace identity", "", f"Canonical source: the `identity` block of `{manifest_name(data)}`. It is system identity, not durable knowledge.", ""]
+        return ["## Workspace identity", "", f"No external identity is declared (`identity` is absent from `{source}`).", ""]
+    lines = ["## Workspace identity", "", f"Canonical source: the `identity` block of `{source}`. It is system identity, not durable knowledge.", ""]
     lines.append(f"- endpoint: `{identity['endpoint']}`")
     lines.append(f"- owner authority: `{identity['owner']}`")
     if identity.get("description"):
@@ -576,6 +583,7 @@ def _py_root_resolution(data: dict[str, Any], destination: str) -> list[str]:
         "",
         "",
         *CANONICAL_SOURCE.rstrip("\n").split("\n"),
+        *(["", *SPLIT_SOURCE.rstrip("\n").split("\n")] if data.get("_local_split") else []),
         "",
         "",
         "def workspace_root() -> Path:",
@@ -596,7 +604,8 @@ def _py_root_resolution(data: dict[str, Any], destination: str) -> list[str]:
         "    except ImportError as exc:",
         "        raise WorkspaceRootError(f'verifying {MANIFEST} needs PyYAML') from exc",
         "    try:",
-        "        data = yaml.safe_load((root / MANIFEST).read_text(encoding='utf-8'))",
+        ("        data = expand_local_manifest(root / MANIFEST, read_split_yaml(root / MANIFEST))"
+         if data.get("_local_split") else "        data = yaml.safe_load((root / MANIFEST).read_text(encoding='utf-8'))"),
         "    except Exception as exc:",
         "        raise WorkspaceRootError(f'cannot read or parse {MANIFEST}') from exc",
         "    if fingerprint(data) != FINGERPRINT:",

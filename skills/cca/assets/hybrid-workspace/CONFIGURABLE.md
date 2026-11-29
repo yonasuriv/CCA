@@ -8,6 +8,21 @@ The migrated manifest is self-contained: it carries the complete slot policy, in
 
 This is an experimental profile pending regression and migration review. It does not automatically rewrite external references or remove obsolete artifacts.
 
+## Local split manifest
+
+A self-contained v5 workspace may keep policy in one local YAML file and concrete paths in its root bootstrap:
+
+```yaml
+extends: _system/schemas/workspace-config.yaml
+bindings:
+- key: workspace.schema
+  path: workspace.yaml
+- key: lifecycle.archive
+  path: 90-archive/
+```
+
+Include one key/path record for every slot in the contract. The referenced file contains the full v5 contract except each slot's binding; keys, IDs, roles, identity, audit and policy remain there. Keep the contract in a human-owned non-writable binding if it is inside a declared binding. The include is local, nonrecursive and cannot escape through a symlink. Existing full and bundled-profile manifests are unchanged. Generated helpers fingerprint the composed manifest, including both files, and fail closed on semantic drift. The root file remains the sole bootstrap.
+
 ## Audit policy
 
 A `schema_version: 5` manifest may declare how much content governance the workspace enforces. The policy lives in the owner's manifest, so a repository stays self-describing and does not need the skill to be present to carry its own rules:

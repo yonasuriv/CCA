@@ -258,6 +258,93 @@ def workspace_schema_path(root: str | Path) -> Path:
     return path
 
 
+# Fixed source shared with standalone generated helpers so both files affect
+# the semantic fingerprint, without requiring an installed CCA at runtime.
+SPLIT_SOURCE = '''def read_split_yaml(path):
+    """Read YAML with duplicate-key rejection, including in generated helpers."""
+    import yaml
+    class UniqueLoader(yaml.SafeLoader):
+        pass
+    def mapping(loader, node):
+        loader.flatten_mapping(node)
+        result = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node)
+            if key in result:
+                raise ValueError(f"duplicate YAML key: {key!r}")
+            result[key] = loader.construct_object(value_node)
+        return result
+    UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    result = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=UniqueLoader)
+    if not isinstance(result, dict):
+        raise ValueError("manifest must be a mapping")
+    return result
+
+
+def expand_local_manifest(path, data, read=read_split_yaml):
+    """Compose the root bindings with one workspace-owned, path-free v5 contract."""
+    import re
+    if not isinstance(data.get("extends"), str):
+        return data
+    if set(data) != {"extends", "bindings"}:
+        raise ValueError("local extends accepts only extends and bindings")
+    relative = data["extends"]
+    if (not re.fullmatch(r"[A-Za-z0-9._/-]+", relative)
+            or any(part in ("", ".", "..") for part in relative.split("/"))
+            or not relative.endswith((".yaml", ".yml"))):
+        raise ValueError("extends must name a workspace-relative YAML file")
+    root = Path(path).parent.resolve()
+    target = root / relative
+    if target == root / Path(path).name or not target.is_file() or not target.resolve().is_relative_to(root):
+        raise ValueError("extends must name a separate regular file inside the workspace")
+    if any(part.is_symlink() for part in (target, *target.parents) if root in part.parents):
+        raise ValueError("extends may not traverse symlinks")
+    contract = read(target)
+    if contract.get("schema_version") != 5 or "extends" in contract or "bindings" in contract:
+        raise ValueError("local extends requires one path-free v5 contract")
+    slots = contract.get("slots")
+    if not isinstance(slots, list) or not slots:
+        raise ValueError("local contract must declare slots")
+    by_key = {}
+    for slot in slots:
+        if not isinstance(slot, dict) or not isinstance(slot.get("key"), str) or "binding" in slot:
+            raise ValueError("local contract slots must declare keys without bindings")
+        if slot["key"] in by_key:
+            raise ValueError(f"duplicate slot key {slot['key']}")
+        by_key[slot["key"]] = slot
+    bindings = data["bindings"]
+    if not isinstance(bindings, list):
+        raise ValueError("bindings must be a list of key/path mappings")
+    seen = set()
+    for entry in bindings:
+        if not isinstance(entry, dict) or set(entry) != {"key", "path"}:
+            raise ValueError("each binding must declare exactly key and path")
+        key, value = entry["key"], entry["path"]
+        if not isinstance(key, str) or key not in by_key or key in seen:
+            raise ValueError(f"unknown or duplicate binding key: {key!r}")
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"binding path must be a nonempty string: {key}")
+        seen.add(key)
+        by_key[key]["binding"] = value
+    if seen != set(by_key):
+        raise ValueError(f"missing bindings: {sorted(set(by_key) - seen)}")
+    if "workspace.schema" not in by_key or by_key["workspace.schema"]["binding"] != Path(path).name:
+        raise ValueError("workspace.schema must bind the root manifest")
+    # The authority-bearing config must not be in an agent-writable binding.
+    matches = [
+        slot for slot in slots
+        if relative == slot["binding"].rstrip("/")
+        or (slot["binding"].endswith("/") and relative.startswith(slot["binding"]))
+    ]
+    if matches:
+        owner = max(matches, key=lambda slot: len(slot["binding"]))
+        if owner.get("authority") != "human" or owner.get("agent_access") not in {"read-only", "none"}:
+            raise ValueError("local contract must be in a human-owned, non-writable binding")
+    return contract
+'''
+exec(SPLIT_SOURCE, globals())  # noqa: S102 - fixed package-owned source
+
+
 def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the raw bootstrap manifest strictly, without composing a profile."""
     with Path(path).open("r", encoding="utf-8") as fh:
@@ -271,11 +358,11 @@ def load_schema(path: str | Path) -> dict[str, Any]:
     """Load the effective workspace schema safely and reject duplicate keys/path escapes.
 
     A full manifest is returned as written. A minimal manifest (`extends`) is
-    composed with its pinned profile contract into the same full shape, so every
-    consumer sees one schema regardless of how the workspace serialized it.
+    composed with its pinned profile contract or a local path-free v5 contract
+    into the same full shape, so every consumer sees one schema.
     """
     p = Path(path)
-    data = load_manifest(p)
+    data = expand_local_manifest(p, load_manifest(p), load_manifest)
     if data.get("schema_version") == 5:
         from configurable import compose, validate_full
         if "slots" in data:
