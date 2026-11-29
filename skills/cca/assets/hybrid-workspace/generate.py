@@ -39,6 +39,8 @@ def schema(target: Path) -> dict[str, Any]:
         # minimal manifest its pinned contract fingerprint covers the contract.
         raw = load_manifest(manifest)
         data["_local_split"] = isinstance(raw.get("extends"), str)
+        if data["_local_split"]:
+            data["_local_config"] = raw["extends"]
         data["_semantic_fingerprint"] = semantic_fingerprint(expand_local_manifest(manifest, raw, load_manifest))
     data["_schema_name"] = manifest.name
     return data
@@ -328,9 +330,10 @@ def _reference_curation_lines_v3(data: dict[str, Any]) -> list[str]:
 
 def _identity_lines(data: dict[str, Any]) -> list[str]:
     identity = data.get("identity")
+    source = data.get("_local_config", manifest_name(data))
     if not isinstance(identity, dict):
-        return ["## Workspace identity", "", f"No external identity is declared (`identity` is absent from `{manifest_name(data)}`).", ""]
-    lines = ["## Workspace identity", "", f"Canonical source: the `identity` block of `{manifest_name(data)}`. It is system identity, not durable knowledge.", ""]
+        return ["## Workspace identity", "", f"No external identity is declared (`identity` is absent from `{source}`).", ""]
+    lines = ["## Workspace identity", "", f"Canonical source: the `identity` block of `{source}`. It is system identity, not durable knowledge.", ""]
     lines.append(f"- endpoint: `{identity['endpoint']}`")
     lines.append(f"- owner authority: `{identity['owner']}`")
     if identity.get("description"):
