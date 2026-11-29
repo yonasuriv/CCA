@@ -28,7 +28,7 @@ class ContractVersioningTests(unittest.TestCase):
 
     def test_skill_exposes_and_routes_contract_version(self) -> None:
         skill = self.read("skills/cca/SKILL.md")
-        self.assertIn('version: "1.6.1"', skill)
+        self.assertIn('version: "1.6.2"', skill)
         self.assertIn("versioning.md", skill)
         self.assertIn("contract version", skill.lower())
         self.assertIn("semver", skill.lower())

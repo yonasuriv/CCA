@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from schema import V3_FAMILY, CANONICAL_SOURCE, compact_ops, effective_agent_operations, generated_outputs, load_manifest, load_schema, resolves_within, semantic_fingerprint, semantic_role_for_slot, validate_binding_text, workspace_schema_path
+from schema import V3_FAMILY, CANONICAL_SOURCE, compact_ops, effective_agent_operations, ensure_utf8_console, generated_outputs, load_manifest, load_schema, resolves_within, semantic_fingerprint, semantic_role_for_slot, validate_binding_text, workspace_schema_path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 TEMPLATE_SCHEMA = PACKAGE_ROOT / "WORKSPACE.yaml"
@@ -829,6 +829,8 @@ def run_audit(target: Path, *, structure_only: bool = False) -> tuple[int, str]:
         command,
         cwd=target,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
@@ -903,6 +905,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_console()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         target = resolve_target(args.target, init=args.init)

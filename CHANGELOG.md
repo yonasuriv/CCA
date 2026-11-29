@@ -15,11 +15,14 @@ Patch: repairs the v3/v4 -> v5 migration candidate, adds owner-declared audit po
 
 ### Fixed
 
+- `assets/hybrid-workspace/generate.py`: generated artifacts are written with `newline="\n"`, so `generate` produces the same bytes on Windows instead of silently rewriting every artifact with CRLF. `--check` could not see the drift because it normalizes newlines.
+- `assets/hybrid-workspace/schema.py`, `generate.py`, `audit.py`, `resolve.py`, `provenance.py`: every CLI reconfigures stdout and stderr to UTF-8, so the `✓`/`✗`/`•` status markers no longer raise `UnicodeEncodeError` on a cp1252 console or pipe and abort a run that only meant to report success. `generate.py` decodes the audit subprocess as UTF-8 for the same reason.
+- `assets/hybrid-workspace/tests/test_console_encoding.py`: regression coverage for a non-UTF-8 locale, including the unguarded failure the guard prevents.
 - `assets/hybrid-workspace/configurable.py`: `migrate()` copied the frozen v3/v4 output label `host_index_adapter` into a v5 output key, which the configurable key grammar rejects, so `resolve.py --migrate-v5` failed for every v3/v4 workspace instead of printing a candidate. The migrated key is now `host.index.adapter`; the `host_index_adapter` renderer and its generated destination are unchanged. Any other illegal label fails closed instead of producing an invalid candidate.
 - `assets/hybrid-workspace/generate.py`: after a v3/v4 -> v5 migration, the generator refused to replace its own `CONTEXT.md` and `SPEC.md` because their titles and headers change between profiles. Artifacts written by an older released generator revision are now recognized and rewritten; a hand-authored file without the generator markers is still refused.
 - `assets/hybrid-workspace/generate.py`: the generated router and specification restore the human-readable `What` column, rendered verbatim from each slot's `description` (whitespace collapsed, pipes escaped) so the generated document never disagrees with the manifest.
 - `assets/hybrid-workspace/tests/test_migration.py`: regression coverage for v3 and v4 candidates (composes, preserves every binding and generated destination, legal output keys, preserved renderers, the full CLI migrate -> generate -> audit path, and hand-authored-file protection).
-- CCA version `1.6.1`.
+- CCA version `1.6.2`.
 
 ## 1.5.0 - 2026-11-06
 

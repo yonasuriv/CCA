@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 from typing import Any
 
 import yaml
@@ -21,6 +22,24 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 SKILL_MD = PACKAGE_ROOT.parent.parent / "SKILL.md"
 CCA_SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SKILL_VERSION_RE = re.compile(r'(?ms)^metadata:\s*$.*?^\s+version:\s*["\']([^"\']+)["\']\s*$')
+
+
+def ensure_utf8_console() -> None:
+    """Write UTF-8 to stdout/stderr even when the host locale is not UTF-8.
+
+    Windows consoles and pipes default to cp1252, where the status markers this
+    package prints raise UnicodeEncodeError and abort a run that only meant to
+    report success. Reconfiguring also lets a parent process decode the output
+    as UTF-8 instead of guessing the locale.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
 
 
 def installed_cca_version() -> str:

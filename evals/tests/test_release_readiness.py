@@ -22,7 +22,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         skill = self.read("skills/cca/SKILL.md")
         frontmatter = skill.split("---", 2)[1]
         self.assertRegex(frontmatter, r"(?m)^metadata:\s*$")
-        self.assertRegex(frontmatter, r'(?m)^\s+version:\s*["\']1\.6\.1["\']\s*$')
+        self.assertRegex(frontmatter, r'(?m)^\s+version:\s*["\']1\.6\.2["\']\s*$')
 
     def test_public_readme_has_no_release_placeholder(self) -> None:
         readme = self.read("README.md")

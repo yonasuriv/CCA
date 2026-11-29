@@ -9,7 +9,7 @@ import sys
 
 import yaml
 
-from schema import V3_FAMILY, contract_fingerprint, generated_outputs, load_manifest, load_schema, minimize_manifest, resolves_within, validate_binding_text, workspace_schema_path
+from schema import V3_FAMILY, contract_fingerprint, ensure_utf8_console, generated_outputs, load_manifest, load_schema, minimize_manifest, resolves_within, validate_binding_text, workspace_schema_path
 
 
 def resolve(root: str | Path, *, key: str | None = None, output: str | None = None) -> tuple[str, Path]:
@@ -66,6 +66,7 @@ def resolve(root: str | Path, *, key: str | None = None, output: str | None = No
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_console()
     parser = argparse.ArgumentParser(description="Resolve a semantic CCA binding without duplicating paths.")
     parser.add_argument("--target", help="Workspace root containing the sole bootstrap manifest")
     name = parser.add_mutually_exclusive_group(required=True)

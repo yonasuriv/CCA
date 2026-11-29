@@ -30,7 +30,7 @@ With `provenance` relaxed, collected evidence may exist without `.source.yaml` s
 
 ```yaml
 cca:
-  specification: "1.6.1"   # optional; stable SemVer, informational
+  specification: "1.6.2"   # optional; stable SemVer, informational
   version_check: on        # off | on (default) | strict
 ```
 

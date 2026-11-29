@@ -15,7 +15,7 @@ from typing import Any, Iterator
 
 import yaml
 
-from schema import V3_FAMILY, StrictSafeLoader, load_schema, resolves_within, workspace_schema_path
+from schema import V3_FAMILY, StrictSafeLoader, ensure_utf8_console, load_schema, resolves_within, workspace_schema_path
 
 HASH_RE = re.compile(r"^sha256:([0-9a-fA-F]{64})$")
 TREE_RE = re.compile(r"^sha256-tree:([0-9a-fA-F]{64})$")
@@ -389,6 +389,7 @@ def stamp_markdown(path: Path, rep: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_console()
     parser = argparse.ArgumentParser(description="Hybrid Workspace v3 provenance helper (identity + admission stamping).")
     parser.add_argument("--target", required=True, help="Target workspace root containing its workspace manifest (workspace.yaml or WORKSPACE.yaml).")
     sub = parser.add_subparsers(dest="command", required=True)

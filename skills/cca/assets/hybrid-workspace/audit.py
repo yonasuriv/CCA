@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from schema import boundary_context_names, installed_cca_version, load_schema, resolve_slot_for_path, resolves_within, validate_binding_text, validate_key, workspace_schema_path
+from schema import boundary_context_names, ensure_utf8_console, installed_cca_version, load_schema, resolve_slot_for_path, resolves_within, validate_binding_text, validate_key, workspace_schema_path
 from configurable import AUDIT_LEVELS, AUDIT_TOGGLEABLE_CHECKS, CONFIGURABLE_SINCE, normalize_audit_checks
 import provenance as provenance_lib
 
@@ -1096,6 +1096,7 @@ def resolve_audit_root(args: argparse.Namespace) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_console()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         root = resolve_audit_root(args)
