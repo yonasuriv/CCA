@@ -4,6 +4,8 @@ This changelog records released CCA milestones and pending user-visible changes.
 
 ## Unreleased
 
+- Add local split v5 manifests: root key/path bindings extend a path-free workspace-owned contract; resolver, audit and generated helpers compose and validate both files.
+
 Patch: repairs the v3/v4 -> v5 migration candidate, adds owner-declared audit policy, and replaces the v5 contract-version pin with an `off`/`on`/`strict` policy.
 
 ### Added
