@@ -66,6 +66,26 @@ class LocalSplitManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_schema(self.manifest)
 
+    def test_generate_and_helper_reject_policy_or_binding_drift(self):
+        result = subprocess.run([sys.executable, str(PACKAGE / "generate.py"), "--target", str(self.root)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        helper = self.root / "tools" / "paths.py"
+
+        def run_helper():
+            return subprocess.run([sys.executable, str(helper), "wiki"], capture_output=True, text=True)
+
+        self.assertEqual(run_helper().returncode, 0)
+        self.contract["slots"][0]["description"] += " Changed."
+        self.write()
+        self.assertNotEqual(run_helper().returncode, 0)
+        self.contract["slots"][0]["description"] = self.full["slots"][0]["description"]
+        self.write()
+        self.assertEqual(run_helper().returncode, 0)
+        next(entry for entry in self.thin["bindings"] if entry["key"] == "wiki")["path"] = "elsewhere/"
+        self.write()
+        self.assertNotEqual(run_helper().returncode, 0)
+
     def test_policy_change_affects_expanded_manifest(self):
         before = expand_local_manifest(self.manifest, load_manifest(self.manifest))
         self.contract["slots"][0]["description"] += " Changed."
